@@ -1,0 +1,140 @@
+# Architecture
+
+## Overview
+
+The site is a static GitHub Pages project with no build step, no framework and no backend.
+Pages are HTML shells; ES modules provide the data, calculations and rendering.
+
+```text
+Browser
+  ├── HTML shell (index.html, handbook.html, ...)
+  ├── css/*.css
+  └── js/pages/*.js  ──> js/ui/*      (DOM helpers, chrome, tabs, quiz, toasts)
+                     ──> js/data/*    (lessons, diagrams, references, glossary, mods)
+                     └─> js/core/*    (pure calculations + localStorage state)
+```
+
+The key rule is the split between **core** and **pages**:
+
+- `js/core/` contains pure functions and state helpers. It has no DOM access and is tested
+  with Node (`node --test tests/*.test.mjs`).
+- `js/data/` contains authored content and verified facts. It is imported by pages and by the
+  reference/handbook renderers.
+- `js/ui/` contains small shared DOM utilities. No framework.
+- `js/pages/` contains one entry point per HTML page. Each page mounts the shared chrome and
+  renders into a single root element.
+
+## Modules
+
+### Core
+
+| Module | Responsibility |
+| --- | --- |
+| `units.js` | Formatting and unit conversions (km/h↔m/s, lbf↔kN, long tons, etc.) |
+| `geometry.js` | Curve/cant, gradient, transition/vertical curves, curve resistance, braking distance, headway |
+| `locomotives.js` | Verified locomotive presets and tractive-effort / adhesion / power helpers |
+| `minecraft.js` | Block-scale conversions and Create track/assembly checks (turn size, slope, S-curve, speed) |
+| `evaluate.js` | Design evaluator: takes route/train inputs, returns findings with severity, why, basis and action |
+| `planner-model.js` | Route sketch model: element list → segments/features/vertices → stats, SVG-ready geometry, issues, Markdown export |
+| `storage.js` | Versioned `localStorage` persistence and import/export/reset |
+
+### Data
+
+| Module | Responsibility |
+| --- | --- |
+| `lessons.js` | 5 modules, 15 lessons. Each lesson has objectives, six required sections, key numbers, quiz and source IDs |
+| `diagrams.js` | Inline SVG diagrams used by lessons and the home specimen |
+| `references.js` | Source catalogue with stable IDs, URLs, access dates and notes; grouped for the reference page |
+| `glossary.js` | Glossary terms, formula sheet entries and standard values |
+| `mods.js` | Verified version snapshot, Create facts, Loconautics facts, workflow and limitations |
+
+### UI
+
+| Module | Responsibility |
+| --- | --- |
+| `dom.js` | Escaping, tiny inline formatter, block renderer, readout/source helpers, download |
+| `chrome.js` | Header/footer, active nav state, mobile nav toggle, progress pill |
+| `toast.js` | Small non-blocking status messages |
+| `tabs.js` | Accessible tab groups (calculators page) |
+| `quiz.js` | Lesson knowledge checks with saved answers and explanations |
+
+## Pages
+
+Each HTML page loads `/css/tokens.css`, `/css/base.css`, `/css/components.css`, a page CSS file
+when needed, and one module script:
+
+- `home.js` renders the landing page from lesson/module data and current progress.
+- `handbook.js` renders lesson navigation and the selected lesson from `?lesson=<id>`.
+- `calculators.js` renders five calculator panels; inputs persist per tool.
+- `evaluator.js` binds a design form to `evaluateDesign()`, renders findings, and saves designs.
+- `planner.js` owns a route draft, computes the plan model, renders list/map/profile/issues, and
+  exports Markdown.
+- `mods.js` renders verified mod facts.
+- `reference.js` renders glossary/formulas/values/locomotives/sources and manages local data.
+
+## Storage schema
+
+All persisted data is stored as one JSON object:
+
+```json
+{
+  "version": 1,
+  "settings": { "scaleMPerBlock": 2, "units": "metric", "showAdvanced": false },
+  "progress": {
+    "<lessonId>": {
+      "completed": true,
+      "visited": true,
+      "quiz": { "answers": {}, "score": 0, "total": 0 },
+      "updatedAt": "2026-..."
+    }
+  },
+  "designs": [{ "id": "...", "name": "...", "values": {}, "savedAt": "..." }],
+  "plannerDrafts": [{ "id": "...", "name": "...", "notes": "...", "options": {}, "elements": [], "savedAt": "..." }],
+  "calculatorInputs": { "<toolId>": {} },
+  "updatedAt": "..."
+}
+```
+
+Rules:
+
+- Reads are defensive. Missing/corrupt/unknown-version data falls back to defaults.
+- Writes merge into defaults and stamp `updatedAt`.
+- Import replaces the current state after confirmation and schema normalisation.
+- Export downloads the full state as JSON.
+
+## Calculations and limits
+
+- **Geometry** uses standard planning formulas (equilibrium cant, transition estimate, arc/chord,
+  degree-of-curve resistance, vertical curve comfort estimate).
+- **Braking** is a planning model (`s = V·t + V²/2a`) with an effective retardation derived from
+  brake ratio, friction and grade. It is not a brake-performance certificate.
+- **Motive power** uses the 85% starting tractive-effort approximation and an adhesion cap. It is a
+  starting/low-speed check, not a drawbar curve.
+- **Minecraft** checks use Create source-derived constraints: turn minimums, slope run rules,
+  S-curve spacing, assembly length and speed conversion by block scale. The radius from `turnSize`
+  is an explicit planning proxy (`R ≈ turnSize / tan(θ/2)`), not a claim about Create internals.
+- **Planner** geometry is sketch-grade (chained headings and sampled arcs). It is for layout
+  decisions, not CAD or surveying.
+
+## Extending the site
+
+To add a lesson:
+
+1. Add a lesson object to `js/data/lessons.js` with the same section shape.
+2. Add its id to the appropriate module's `lessonIds`.
+3. Add any new source IDs to `js/data/references.js`.
+4. Run `npm test` and smoke-test `handbook.html`.
+
+To add a calculator:
+
+1. Put pure maths in `js/core/`.
+2. Add a tab/panel in `js/pages/calculators.js`.
+3. Persist inputs with a new tool id via `getCalculatorInputs` / `setCalculatorInputs`.
+4. Add a test when the calculation is non-trivial.
+
+To add an evaluator rule:
+
+1. Add the rule in `js/core/evaluate.js` as a finding with `id`, `severity`, `category`, `title`,
+   `detail`, `why`, `basis`, `action` and `refs`.
+2. Add/adjust tests in `tests/core.test.mjs`.
+3. Confirm the UI renders the basis/action/source clearly.
