@@ -15,7 +15,7 @@ and not a game client.
 | --- | --- |
 | `index.html` | Overview, learning path, tool links and progress |
 | `handbook.html` | 15 lessons in 5 modules, with diagrams, worked numbers, quizzes and progress |
-| `calculators.html` | Five calculators: curves and cant, gradient and power, braking and signals, scale and Create limits, locomotive comparison |
+| `calculators.html` | Six calculators: curves and cant, bend studio, gradient and power, braking and signals, scale and Create limits, locomotive comparison |
 | `evaluator.html` | Route-and-train design check with explainable findings and saved designs |
 | `planner.html` | Route sketch with stations, loops, junctions, sidings, signals, turntables, gradient profile and issue list |
 | `mods.html` | Verified Create and Loconautics capabilities, version snapshot, build order and limitations |
@@ -68,9 +68,9 @@ The calculation core has Node tests:
 npm test
 ```
 
-The suite covers unit conversions, cant and curve geometry, grade and braking formulas, tractive
-effort against published figures, Create constraints, the evaluator and the planner model. It does
-not test the DOM; the pages are smoke-tested in a browser.
+The suite covers unit conversions, cant and curve geometry, bend fitting, grade and braking
+formulas, tractive effort against published figures, Create constraints, the evaluator and the
+planner model. It does not test the DOM; the pages are smoke-tested in a browser.
 
 ---
 

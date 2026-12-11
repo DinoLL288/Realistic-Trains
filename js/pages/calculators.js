@@ -41,7 +41,19 @@ import {
   teComparison,
   locoLengthM,
 } from "../core/locomotives.js";
-import { fmt, fmtSigned, lbfToKN, kmhToMph } from "../core/units.js";
+import {
+  COMPASS_DIRECTIONS,
+  fitBend,
+  createBendCheck,
+  bendRealism,
+  suggestBendAngles,
+  endpointForBend,
+  endpointForRadius,
+} from "../core/bend.js";
+import { ROUTE_CLASSES } from "../core/evaluate.js";
+import { renderBendFigure } from "../ui/bend-figure.js";
+import { toast } from "../ui/toast.js";
+import { fmt, fmtSigned, lbfToKN, kmhToMph, round } from "../core/units.js";
 
 mountChrome("calculators");
 
@@ -160,9 +172,9 @@ app.innerHTML = `
       <p class="eyebrow">The workshop</p>
       <h1>Calculators that show their working</h1>
       <p class="lede">
-        Five calculators for the questions that decide a layout: how sharp a curve can be,
-        what a grade costs, how long a train takes to stop, what a block scale really means,
-        and how the preserved locomotives compare.
+        Six calculators for the questions that decide a layout: how sharp a curve can be,
+        whether a bend fitted through real coordinates works, what a grade costs, how long a train
+        takes to stop, what a block scale really means, and how the preserved locomotives compare.
       </p>
       <div class="tool-meta">
         <span>Formulas on screen</span>
@@ -175,6 +187,7 @@ app.innerHTML = `
   <div class="page tool-section" data-tabs>
     <div class="tabs" role="tablist" aria-label="Calculators">
       <button class="tab" data-tab="curve" aria-selected="true">Curves &amp; cant</button>
+      <button class="tab" data-tab="bend">Bend studio</button>
       <button class="tab" data-tab="gradient">Gradient &amp; power</button>
       <button class="tab" data-tab="braking">Braking &amp; signals</button>
       <button class="tab" data-tab="scale">Scale &amp; Create</button>
@@ -207,6 +220,62 @@ app.innerHTML = `
             <p class="calc-note" style="margin-top:.8rem">
               Cant is a design choice, not a Create setting. Minecraft has no physical cant;
               the number is here to keep the alignment honest on paper.
+            </p>
+          </div>
+        </div>
+        <div class="calc-results" data-result></div>
+      </div>
+    </section>
+
+    <!-- Bend studio ------------------------------------------------ -->
+    <section class="tab-panel" data-panel="bend" id="calc-bend" hidden>
+      <div class="calc-layout">
+        <div class="panel calc-form">
+          <div class="panel__head"><h3>Fit a bend to coordinates</h3></div>
+          <div class="panel__body">
+            <div class="form-grid">
+              ${field("bend-start-x", "Start X", 0, { step: 1 })}
+              ${field("bend-start-z", "Start Z", 0, { step: 1 })}
+              ${field("bend-end-x", "End X", 20, { step: 1 })}
+              ${field("bend-end-z", "End Z", 20, { step: 1 })}
+              ${field("bend-heading", "Start heading", 90, {
+                unit: "°",
+                min: 0,
+                max: 359.9,
+                step: 0.1,
+                hint: "0° north, 90° east. Use the tangent the track is running on as it enters the bend.",
+              })}
+              ${field("bend-scale", "Block scale", settings.scaleMPerBlock || 2, {
+                unit: "m/block",
+                min: 0.1,
+                step: 0.1,
+                hint: "Used to turn the block radius into real metres.",
+              })}
+              ${field(
+                "bend-class",
+                "Line class",
+                "branch",
+                {
+                  options: Object.entries(ROUTE_CLASSES).map(([value, meta]) => ({
+                    value,
+                    label: meta.label,
+                  })),
+                }
+              )}
+            </div>
+            <div class="bend-compass" role="group" aria-label="Set start heading to a compass point">
+              <span class="bend-compass__label">Quick heading</span>
+              ${COMPASS_DIRECTIONS.map(
+                (direction) =>
+                  `<button class="bend-compass__btn" type="button" data-bend-heading="${direction.value}" title="${escapeHtml(
+                    direction.label
+                  )}">${direction.short}</button>`
+              ).join("")}
+            </div>
+            <p class="calc-note" style="margin-top:.8rem">
+              Minecraft: <strong>+X is east</strong> and <strong>+Z is south</strong>. Heading 0° is
+              north, 90° east. The start heading is the direction the track is already running when
+              the bend begins.
             </p>
           </div>
         </div>
@@ -430,6 +499,421 @@ bindTool(
       </div>`;
   }
 );
+
+/* ------------------------------------------------------------------ */
+/* Bend studio                                                         */
+/* ------------------------------------------------------------------ */
+
+const BEND_DEFAULTS = {
+  "bend-start-x": 0,
+  "bend-start-z": 0,
+  "bend-end-x": 20,
+  "bend-end-z": 20,
+  "bend-heading": "90",
+  "bend-scale": settings.scaleMPerBlock || 2,
+  "bend-class": "branch",
+};
+
+function bendVerdict({ title, label, severity, body }) {
+  return `<article class="bend-verdict bend-verdict--${severity}">
+    <div class="bend-verdict__head">
+      <span class="bend-verdict__title">${escapeHtml(title)}</span>
+      <span class="tag tag--${severity}">${escapeHtml(label)}</span>
+    </div>
+    <p>${body}</p>
+  </article>`;
+}
+
+function bendEndAttribute(x, z) {
+  return `${round(x, 1).toFixed(1)}|${round(z, 1).toFixed(1)}`;
+}
+
+function fmtAngle(value) {
+  return fmt(value, Math.abs(value % 1) > 0.05 ? 1 : 0);
+}
+
+const runBend = bindTool("bend", qs("#calc-bend"), BEND_DEFAULTS, (v) => {
+  const startX = Number(v["bend-start-x"]);
+  const startZ = Number(v["bend-start-z"]);
+  const endX = Number(v["bend-end-x"]);
+  const endZ = Number(v["bend-end-z"]);
+  const heading = Number(v["bend-heading"]);
+  const scale = Number(v["bend-scale"]);
+  const routeClass = v["bend-class"];
+
+  if (![startX, startZ, endX, endZ, heading, scale].every(Number.isFinite) || scale <= 0) {
+    return `<div class="empty"><strong>Enter two points, a heading and a scale</strong>All of them are needed to draw and check the bend.</div>`;
+  }
+
+  const fit = fitBend({ startX, startZ, endX, endZ, headingDeg: heading });
+  if (!fit.ok) {
+    return `<div class="empty"><strong>That bend cannot be fitted</strong>${escapeHtml(fit.reason)}</div>`;
+  }
+
+  const route = ROUTE_CLASSES[routeClass] || ROUTE_CLASSES.branch;
+  const radiusM = fit.straight ? Infinity : fit.radiusBlocks * scale;
+  const create = createBendCheck(fit);
+  const realism = bendRealism({ radiusM, routeClass });
+  const speed = fit.straight ? NaN : permissibleSpeedKmh(radiusM, 60, 75);
+  const figure = renderBendFigure(fit, { metresPerBlock: scale });
+
+  let createBody;
+  if (create.straight) {
+    createBody = create.placementOk
+      ? "Straight track has no bend, and the span fits one default Create placement."
+      : `Straight track has no bend, but the ${fmt(
+          fit.chordBlocks,
+          1
+        )}-block span needs ${create.placementsNeeded} default placements.`;
+  } else if (create.ok) {
+    createBody = `One connection can place this bend. The required turn size is ${fmt(
+      create.requiredTurnBlocks,
+      2
+    )} blocks (minimum ${fmt(create.minTurnBlocks, 2)}), and the ${fmt(
+      fit.chordBlocks,
+      1
+    )}-block span fits Create's ${create.placementBlocks}-block default placement length.`;
+  } else {
+    createBody = create.reasons.map((reason) => escapeHtml(reason)).join(" ");
+  }
+
+  const bandNote = `<span class="bend-bands">Typical ${fmt(realism.typicalM, 0)} m · practical minimum ${fmt(
+    realism.possibleM,
+    0
+  )} m · recommended ${fmt(realism.recommendedM, 0)} m</span>`;
+
+  const createCard = bendVerdict({
+    title: "Create single connection",
+    label: create.label,
+    severity: create.severity,
+    body: createBody,
+  });
+
+  const realismCard = bendVerdict({
+    title: "Real-world fit",
+    label: realism.label,
+    severity: realism.severity,
+    body: `${realism.reasons.map((reason) => escapeHtml(reason)).join(" ")}${bandNote}`,
+  });
+
+  const readouts = [
+    {
+      label: "Turn angle",
+      value: fit.straight ? "0 <small>°</small>" : `${fmt(fit.angleDeg, 1)} <small>°</small>`,
+      note: fit.straight ? "No bend." : `${fit.hand === "right" ? "Right" : "Left"}-hand bend.`,
+    },
+    {
+      label: "Radius",
+      value: fit.straight ? "∞" : `${fmt(fit.radiusBlocks, 1)} <small>blk</small>`,
+      note: fit.straight ? "Straight." : `${fmt(radiusM, 1)} m at ${fmt(scale, 2)} m/block.`,
+    },
+    {
+      label: "Chord",
+      value: `${fmt(fit.chordBlocks, 1)} <small>blk</small>`,
+      note: `${fmt(fit.chordBlocks * scale, 1)} m start to end.`,
+    },
+    {
+      label: "Arc length",
+      value: `${fmt(fit.arcBlocks, 1)} <small>blk</small>`,
+      note: `${fmt(fit.arcBlocks * scale, 1)} m along the bend.`,
+    },
+    {
+      label: "Tangent length",
+      value: Number.isFinite(fit.tangentBlocks) ? `${fmt(fit.tangentBlocks, 1)} <small>blk</small>` : "—",
+      note: "R · tan(θ/2).",
+    },
+    {
+      label: "Create turn size",
+      value:
+        Number.isFinite(create.requiredTurnBlocks) && create.requiredTurnBlocks > 0
+          ? `${fmt(create.requiredTurnBlocks, 2)} <small>blk</small>`
+          : "—",
+      note: fit.straight
+        ? "No bend."
+        : Number.isFinite(create.minTurnBlocks) && create.minTurnBlocks > 0
+          ? `Minimum ${fmt(create.minTurnBlocks, 2)} blk.`
+          : "Not evaluated beyond 180°.",
+    },
+    {
+      label: "Placement span",
+      value: `${fmt(fit.chordBlocks, 1)} / ${fmt(
+        create.placementBlocks,
+        0
+      )} <small>blk</small>`,
+      note: create.placementOk
+        ? "Fits one default placement."
+        : `${create.placementsNeeded} placements needed.`,
+      kind: create.placementOk ? "good" : "warn",
+    },
+    {
+      label: "Class bands",
+      value: `${fmt(realism.possibleM, 0)} / ${fmt(realism.recommendedM, 0)} <small>m</small>`,
+      note: "Practical / recommended radius.",
+    },
+    {
+      label: "Permissible speed",
+      value: Number.isFinite(speed) ? `${fmt(speed, 0)} <small>km/h</small>` : "—",
+      note: "At 60 mm cant and 75 mm deficiency.",
+    },
+  ];
+
+  const workingRows = fit.straight
+    ? [
+        [
+          "Bearing to end",
+          `atan2(${fmt(fit.endX - fit.startX, 1)}, −(${fmt(fit.endZ - fit.startZ, 1)})) = ${fmt(
+            fit.bearingDeg,
+            1
+          )}°`,
+        ],
+        [
+          "Deflection",
+          `${fmt(fit.bearingDeg, 1)}° − ${fmt(fit.headingDeg, 0)}° = 0°; the points are straight ahead.`,
+        ],
+        ["Create bend", "A straight run has no bend check."],
+        [
+          "Placement span",
+          `${fmt(fit.chordBlocks, 2)} blocks between the points; default limit ${
+            create.placementBlocks
+          } blocks; ${
+            create.placementOk ? "fits one placement" : `needs ${create.placementsNeeded} placements`
+          }.`,
+        ],
+      ]
+    : [
+        [
+          "Bearing to end",
+          `atan2(${fmt(fit.endX - fit.startX, 1)}, −(${fmt(fit.endZ - fit.startZ, 1)})) = ${fmt(
+            fit.bearingDeg,
+            1
+          )}°`,
+        ],
+        [
+          "Deflection",
+          `${fmt(fit.bearingDeg, 1)}° − ${fmt(fit.headingDeg, 0)}° = ${fmt(
+            fit.deltaDeg,
+            1
+          )}°; θ = 2 × |δ| = ${fmt(fit.angleDeg, 1)}°`,
+        ],
+        [
+          "Radius",
+          `c / (2 sin|δ|) = ${fmt(fit.chordBlocks, 2)} / (2 × ${fmt(
+            Math.sin((Math.abs(fit.deltaDeg) * Math.PI) / 180),
+            3
+          )}) = ${fmt(fit.radiusBlocks, 2)} blocks`,
+        ],
+        [
+          "Create turn size",
+          create.proxyReliable
+            ? `${fmt(fit.radiusBlocks, 2)} × tan(${fmt(fit.angleDeg / 2, 1)}°) = ${fmt(
+                create.requiredTurnBlocks,
+                2
+              )} blocks (minimum ${fmt(create.minTurnBlocks, 2)})`
+            : "Not evaluated beyond 180°; split the bend into two or more placements.",
+        ],
+        [
+          "Placement span",
+          `${fmt(fit.chordBlocks, 2)} blocks between the points; default limit ${
+            create.placementBlocks
+          } blocks; ${
+            create.placementOk ? "fits one placement" : `needs ${create.placementsNeeded} placements`
+          }.`,
+        ],
+        [
+          "Real-world radius",
+          `${fmt(fit.radiusBlocks, 2)} blocks × ${fmt(scale, 2)} m/block = ${fmt(radiusM, 2)} m`,
+        ],
+      ];
+
+  /* Suggestions ---------------------------------------------------- */
+
+  const radiusTargets = [];
+  if (!fit.straight && create.radiusOk === false && Number.isFinite(create.minRadiusBlocks)) {
+    radiusTargets.push({
+      label: `Create minimum at ${fmt(fit.angleDeg, 0)}°`,
+      radiusBlocks: create.minRadiusBlocks,
+    });
+  }
+  if (!fit.straight && realism.severity !== "ok") {
+    if (realism.severity === "critical") {
+      radiusTargets.push({
+        label: `Practical minimum for ${route.label}`,
+        radiusBlocks: metresToBlocks(realism.possibleM, scale),
+      });
+    }
+    radiusTargets.push({
+      label: `Recommended for ${route.label}`,
+      radiusBlocks: metresToBlocks(realism.recommendedM, scale),
+    });
+  }
+
+  const seenRadii = new Set();
+  const usableRadiusTargets = radiusTargets
+    .filter(
+      (target) =>
+        Number.isFinite(target.radiusBlocks) && target.radiusBlocks > fit.radiusBlocks + 0.01
+    )
+    .filter((target) => {
+      const key = target.radiusBlocks.toFixed(1);
+      if (seenRadii.has(key)) return false;
+      seenRadii.add(key);
+      return true;
+    })
+    .slice(0, 2);
+
+  const radiusActions = usableRadiusTargets
+    .map((target) => {
+      const next = endpointForRadius({
+        startX: fit.startX,
+        startZ: fit.startZ,
+        endX: fit.endX,
+        endZ: fit.endZ,
+        currentRadiusBlocks: fit.radiusBlocks,
+        targetRadiusBlocks: target.radiusBlocks,
+      });
+      return `<button class="bend-action" type="button" data-bend-end="${bendEndAttribute(
+        next.x,
+        next.z
+      )}">
+        <span class="bend-action__label">${escapeHtml(target.label)}</span>
+        <span class="bend-action__value">${fmt(target.radiusBlocks, 1)} blk · end ${fmt(
+          next.x,
+          1
+        )}, ${fmt(next.z, 1)}</span>
+      </button>`;
+    })
+    .join("");
+
+  const angleCandidates = fit.straight
+    ? []
+    : suggestBendAngles({ radiusBlocks: fit.radiusBlocks, targetAngleDeg: fit.angleDeg });
+
+  const angleChips = angleCandidates
+    .map((candidate) => {
+      const next = endpointForBend({
+        startX: fit.startX,
+        startZ: fit.startZ,
+        headingDeg: fit.headingDeg,
+        hand: fit.hand,
+        radiusBlocks: fit.radiusBlocks,
+        angleDeg: candidate.angleDeg,
+      });
+      return `<button class="bend-chip" type="button" data-bend-end="${bendEndAttribute(
+        next.x,
+        next.z
+      )}">
+        <strong>${fmtAngle(candidate.angleDeg)}°</strong>
+        <span>end ${fmt(next.x, 1)}, ${fmt(next.z, 1)}</span>
+      </button>`;
+    })
+    .join("");
+
+  const angleNeedsChange =
+    !fit.straight && (!create.angleOk || create.radiusOk === false || !create.proxyReliable);
+  const placementNeedsChange = !create.placementOk;
+  const realismNeedsChange = !fit.straight && realism.severity !== "ok";
+  const needsChange = angleNeedsChange || placementNeedsChange || realismNeedsChange;
+  let suggestions = "";
+
+  if (!needsChange && !fit.straight) {
+    suggestions += `<p class="bend-good">This bend works as drawn. No angle or radius change is needed.</p>`;
+  }
+  if (fit.straight && !placementNeedsChange) {
+    suggestions += `<p class="bend-good">No bend to change: the two points lie on the start heading.</p>`;
+  }
+
+  if (placementNeedsChange) {
+    const subject = fit.straight ? "run" : "bend";
+    suggestions += `<div class="bend-suggest__group">
+      <h4>Placement span</h4>
+      <p>The two points are ${fmt(fit.chordBlocks, 1)} blocks apart. Create's default single
+      placement length is ${create.placementBlocks} blocks, so lay this ${subject} in at least
+      ${create.placementsNeeded} connections, or raise <code>maxTrackPlacementLength</code> in the
+      config.${
+        fit.straight ? "" : " Splitting along the same arc keeps the radius."
+      }</p>
+    </div>`;
+  }
+
+  if (radiusActions) {
+    suggestions += `<div class="bend-suggest__group">
+      <h4>Make the radius work</h4>
+      <p>These keep the start point, heading and angle. Applying one rewrites the end coordinates.${
+        placementNeedsChange ? " A larger radius also lengthens the span." : ""
+      }</p>
+      <div class="bend-radius-actions">${radiusActions}</div>
+    </div>`;
+  }
+
+  if (angleChips) {
+    const chipTitle = angleNeedsChange ? "Similar legal angles" : "Other single-bend angles";
+    const chipNote = angleNeedsChange
+      ? `These keep the radius and start heading. Each one moves the end point; the tool offers 60–180° because the radius proxy is not reliable beyond 180°.${
+          placementNeedsChange ? " They do not change the placement span; split the bend as well." : ""
+        }`
+      : "Changing the angle alone keeps the same radius. Use the radius choices above to improve the real-world fit.";
+    const chipGroup = `<div class="bend-suggest__group">
+      <h4>${chipTitle}</h4>
+      <p>${chipNote}</p>
+      <div class="bend-chips">${angleChips}</div>
+    </div>`;
+    suggestions += angleNeedsChange
+      ? chipGroup
+      : `<details class="bend-explore"><summary>Explore other single-bend angles</summary>${chipGroup}</details>`;
+  } else if (angleNeedsChange) {
+    suggestions += `<p class="calc-note">No single-bend angle within 25° of this one passes the Create turn-size check at this radius. Increase the radius, or split the bend into more connections.</p>`;
+  }
+
+  if (!suggestions) {
+    suggestions = `<p class="bend-good">No changes are needed.</p>`;
+  }
+
+  return `${figure}
+    <div class="bend-verdicts">${createCard}${realismCard}</div>
+    <div class="calc-result-panel">
+      <div class="calc-result-panel__head"><h3>Measured bend</h3></div>
+      <div class="calc-result-panel__body">
+        ${readoutGrid(readouts)}
+        ${working(workingRows)}
+      </div>
+    </div>
+    <div class="calc-result-panel">
+      <div class="calc-result-panel__head"><h3>What to change</h3></div>
+      <div class="calc-result-panel__body">${suggestions}</div>
+    </div>
+    <p class="bend-caveat"><strong>Model:</strong> one circular arc fitted to the start heading and end
+    point. Minecraft track has no cant or transition spiral, and Create's turn size is a placement
+    distance, so the radius shown is a planning proxy, not a claim about Create's internal curve.
+    Create's track graph sits on block positions, so a fractional target is a guide: place the
+    nearest workable block alignment in game.</p>`;
+});
+
+qs("#calc-bend").addEventListener("click", (event) => {
+  const host = qs("#calc-bend");
+
+  const headingButton = event.target.closest("[data-bend-heading]");
+  if (headingButton) {
+    const headingInput = host.querySelector('[data-key="bend-heading"]');
+    if (!headingInput) return;
+    headingInput.value = headingButton.dataset.bendHeading;
+    headingInput.dispatchEvent(new Event("input", { bubbles: true }));
+    return;
+  }
+
+  const button = event.target.closest("[data-bend-end]");
+  if (!button) return;
+  const [rawX, rawZ] = button.dataset.bendEnd.split("|");
+  const nextX = Number(rawX);
+  const nextZ = Number(rawZ);
+  if (!Number.isFinite(nextX) || !Number.isFinite(nextZ)) return;
+  const xInput = host.querySelector('[data-key="bend-end-x"]');
+  const zInput = host.querySelector('[data-key="bend-end-z"]');
+  if (!xInput || !zInput) return;
+  xInput.value = String(round(nextX, 1));
+  zInput.value = String(round(nextZ, 1));
+  runBend();
+  toast(`End point set to ${fmt(nextX, 1)}, ${fmt(nextZ, 1)}.`);
+});
 
 /* ------------------------------------------------------------------ */
 /* Gradient calculator                                                 */

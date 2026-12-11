@@ -56,6 +56,18 @@ import {
 import { evaluateDesign, DEFAULT_DESIGN, countFindings } from "../js/core/evaluate.js";
 
 import {
+  normalizeDeg,
+  normalizeSignedDeg,
+  bearingDeg,
+  fitBend,
+  createBendCheck,
+  bendRealism,
+  suggestBendAngles,
+  endpointForBend,
+  endpointForRadius,
+} from "../js/core/bend.js";
+
+import {
   createDemoPlan,
   computePlan,
   newElement,
@@ -240,4 +252,168 @@ test("planner: markdown export contains the summary", () => {
   assert.match(md, /# Ashfield/);
   assert.match(md, /Route length/);
   assert.match(md, /## Checks/);
+});
+
+test("bend: compass angles normalise without changing direction", () => {
+  assert.equal(normalizeDeg(360), 0);
+  assert.equal(normalizeDeg(-90), 270);
+  assert.equal(normalizeSignedDeg(270), -90);
+  assert.equal(normalizeSignedDeg(-180), 180);
+  assert.ok(Math.abs(bearingDeg(0, -1) - 0) < 1e-9); // north
+  assert.ok(Math.abs(bearingDeg(1, 0) - 90) < 1e-9); // east
+  assert.ok(Math.abs(bearingDeg(0, 1) - 180) < 1e-9); // south
+  assert.ok(Math.abs(bearingDeg(-1, 0) - 270) < 1e-9); // west
+});
+
+test("bend: a right-hand quarter circle fits its coordinate", () => {
+  // Heading east, 90° right at R = 40 gives a chord of 56.57 on bearing 135°.
+  const fit = fitBend({ startX: 0, startZ: 0, endX: 40, endZ: 40, headingDeg: 90 });
+  assert.equal(fit.ok, true);
+  assert.equal(fit.straight, false);
+  assert.equal(fit.hand, "right");
+  assert.ok(Math.abs(fit.angleDeg - 90) < 1e-9, `angle ${fit.angleDeg}`);
+  assert.ok(Math.abs(fit.radiusBlocks - 40) < 1e-9, `radius ${fit.radiusBlocks}`);
+  assert.ok(Math.abs(fit.chordBlocks - Math.hypot(40, 40)) < 1e-9);
+  assert.ok(Math.abs(fit.arcBlocks - Math.PI * 20) < 1e-9);
+  assert.ok(Math.abs(fit.exitHeadingDeg - 180) < 1e-9);
+});
+
+test("bend: a left-hand bend and the inverse endpoint agree", () => {
+  const start = { startX: 0, startZ: 0, headingDeg: 0 };
+  const endpoint = endpointForBend({ ...start, hand: "left", radiusBlocks: 40, angleDeg: 90 });
+  assert.ok(Math.abs(endpoint.x - -40) < 1e-9);
+  assert.ok(Math.abs(endpoint.z - -40) < 1e-9);
+
+  const fit = fitBend({ ...start, endX: endpoint.x, endZ: endpoint.z });
+  assert.equal(fit.hand, "left");
+  assert.ok(Math.abs(fit.angleDeg - 90) < 1e-9);
+  assert.ok(Math.abs(fit.radiusBlocks - 40) < 1e-9);
+});
+
+test("bend: collinear points are a straight run, split by placement length", () => {
+  const fit = fitBend({ startX: 5, startZ: 7, endX: 105, endZ: 7, headingDeg: 90 });
+  assert.equal(fit.ok, true);
+  assert.equal(fit.straight, true);
+  assert.equal(fit.radiusBlocks, Infinity);
+  assert.ok(Math.abs(fit.chordBlocks - 100) < 1e-9);
+  const create = createBendCheck(fit);
+  assert.equal(create.straight, true);
+  assert.equal(create.placementOk, false);
+  assert.equal(create.placementsNeeded, 4);
+  assert.equal(create.severity, "caution");
+  assert.equal(create.label, "Straight run in sections");
+});
+
+test("bend: degenerate coordinates are rejected", () => {
+  const same = fitBend({ startX: 1, startZ: 1, endX: 1, endZ: 1, headingDeg: 90 });
+  assert.equal(same.ok, false);
+  assert.match(same.reason, /same point/i);
+  const behind = fitBend({ startX: 0, startZ: 0, endX: -100, endZ: 0, headingDeg: 90 });
+  assert.equal(behind.ok, false);
+  assert.match(behind.reason, /behind/i);
+});
+
+test("bend: Create accepts a legal quarter circle and rejects a tight one", () => {
+  // R = 20 blocks: turn size 20 (minimum 7) and a 28.3-block span, inside the 32-block placement.
+  const legal = fitBend({ startX: 0, startZ: 0, endX: 20, endZ: 20, headingDeg: 90 });
+  const legalCheck = createBendCheck(legal);
+  assert.equal(legalCheck.angleOk, true);
+  assert.equal(legalCheck.radiusOk, true);
+  assert.equal(legalCheck.placementOk, true);
+  assert.equal(legalCheck.placementsNeeded, 1);
+  assert.equal(legalCheck.severity, "ok");
+  assert.ok(Math.abs(legalCheck.requiredTurnBlocks - 20) < 1e-9);
+
+  // R = 3 blocks would need a 3-block turn at 90°, below Create's 7-block rule.
+  const tightEndpoint = endpointForBend({
+    startX: 0,
+    startZ: 0,
+    headingDeg: 0,
+    hand: "right",
+    radiusBlocks: 3,
+    angleDeg: 90,
+  });
+  const tight = fitBend({
+    startX: 0,
+    startZ: 0,
+    endX: tightEndpoint.x,
+    endZ: tightEndpoint.z,
+    headingDeg: 0,
+  });
+  const tightCheck = createBendCheck(tight);
+  assert.equal(tightCheck.angleOk, true);
+  assert.equal(tightCheck.radiusOk, false);
+  assert.equal(tightCheck.severity, "critical");
+  assert.ok(tightCheck.minRadiusBlocks > 3);
+});
+
+test("bend: a legal turn size can still exceed one placement", () => {
+  // R = 40 blocks: turn size 40 (legal) but the 90° chord is 56.6 blocks.
+  const fit = fitBend({ startX: 0, startZ: 0, endX: 40, endZ: 40, headingDeg: 90 });
+  const check = createBendCheck(fit);
+  assert.equal(check.angleOk, true);
+  assert.equal(check.radiusOk, true);
+  assert.equal(check.placementOk, false);
+  assert.equal(check.placementsNeeded, 2);
+  assert.equal(check.severity, "caution");
+  assert.equal(check.label, "Build in sections");
+  assert.match(check.reasons.join(" "), /default single placement length is 32/i);
+});
+
+test("bend: short bends and over-180° bends are flagged as cautions", () => {
+  const short = fitBend({ startX: 0, startZ: 0, endX: 10, endZ: -29, headingDeg: 0 });
+  const shortCheck = createBendCheck(short);
+  assert.ok(short.angleDeg < 60);
+  assert.equal(shortCheck.angleOk, false);
+  assert.equal(shortCheck.severity, "caution");
+
+  const over = fitBend({ startX: 0, startZ: 0, endX: -40, endZ: 40, headingDeg: 90 });
+  const overCheck = createBendCheck(over);
+  assert.ok(Math.abs(over.angleDeg - 270) < 1e-9);
+  assert.equal(overCheck.angleOk, true);
+  assert.equal(overCheck.proxyReliable, false);
+  assert.equal(overCheck.placementOk, false);
+  assert.equal(overCheck.severity, "caution");
+});
+
+test("bend: realism follows the route-class radius bands", () => {
+  assert.equal(bendRealism({ radiusM: Infinity, routeClass: "branch" }).severity, "info");
+  assert.equal(bendRealism({ radiusM: 200, routeClass: "branch" }).severity, "ok");
+  assert.equal(bendRealism({ radiusM: 100, routeClass: "branch" }).severity, "caution");
+  assert.equal(bendRealism({ radiusM: 50, routeClass: "branch" }).severity, "critical");
+  assert.equal(bendRealism({ radiusM: 50, routeClass: "nonsense" }).severity, "info");
+});
+
+test("bend: suggestions keep the radius and offer legal nearby angles", () => {
+  const suggestions = suggestBendAngles({ radiusBlocks: 10, targetAngleDeg: 90 });
+  assert.ok(suggestions.length > 0);
+  assert.equal(suggestions[0].angleDeg, 90);
+  suggestions.forEach((candidate) => {
+    assert.ok(candidate.angleDeg >= CREATE.minBendAngleDeg);
+    assert.ok(candidate.angleDeg < 180);
+    assert.equal(candidate.ok, true);
+  });
+
+  // A 4-block radius fails at 90° (needs 7) but works at gentler angles.
+  const tight = suggestBendAngles({ radiusBlocks: 4, targetAngleDeg: 90 });
+  assert.ok(tight.length > 0);
+  assert.ok(tight.every((candidate) => candidate.angleDeg !== 90));
+  assert.ok(tight.every((candidate) => candidate.requiredTurnBlocks >= candidate.minTurnBlocks));
+});
+
+test("bend: rescaling the chord rescales the radius", () => {
+  const next = endpointForRadius({
+    startX: 0,
+    startZ: 0,
+    endX: 40,
+    endZ: 40,
+    currentRadiusBlocks: 40,
+    targetRadiusBlocks: 80,
+  });
+  assert.equal(next.factor, 2);
+  assert.equal(next.x, 80);
+  assert.equal(next.z, 80);
+  const fit = fitBend({ startX: 0, startZ: 0, endX: next.x, endZ: next.z, headingDeg: 90 });
+  assert.ok(Math.abs(fit.radiusBlocks - 80) < 1e-9);
+  assert.ok(Math.abs(fit.angleDeg - 90) < 1e-9);
 });

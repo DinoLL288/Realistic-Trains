@@ -32,6 +32,7 @@ The key rule is the split between **core** and **pages**:
 | --- | --- |
 | `units.js` | Formatting and unit conversions (km/h↔m/s, lbf↔kN, long tons, etc.) |
 | `geometry.js` | Curve/cant, gradient, transition/vertical curves, curve resistance, braking distance, headway |
+| `bend.js` | Fits one circular arc to a start heading and end coordinate; Create and route-class checks plus legal nearby angles |
 | `locomotives.js` | Verified locomotive presets and tractive-effort / adhesion / power helpers |
 | `minecraft.js` | Block-scale conversions and Create track/assembly checks (turn size, slope, S-curve, speed) |
 | `evaluate.js` | Design evaluator: takes route/train inputs, returns findings with severity, why, basis and action |
@@ -56,6 +57,7 @@ The key rule is the split between **core** and **pages**:
 | `chrome.js` | Header/footer, active nav state, mobile nav toggle, progress pill |
 | `toast.js` | Small non-blocking status messages |
 | `tabs.js` | Accessible tab groups (calculators page) |
+| `bend-figure.js` | Plan-view SVG for the Bend studio: arc, chord, tangents, grid, scale bar and labels |
 | `quiz.js` | Lesson knowledge checks with saved answers and explanations |
 
 ## Pages
@@ -65,7 +67,7 @@ when needed, and one module script:
 
 - `home.js` renders the landing page from lesson/module data and current progress.
 - `handbook.js` renders lesson navigation and the selected lesson from `?lesson=<id>`.
-- `calculators.js` renders five calculator panels; inputs persist per tool.
+- `calculators.js` renders six calculator panels; inputs persist per tool.
 - `evaluator.js` binds a design form to `evaluateDesign()`, renders findings, and saves designs.
 - `planner.js` owns a route draft, computes the plan model, renders list/map/profile/issues, and
   exports Markdown.
@@ -113,6 +115,14 @@ Rules:
 - **Minecraft** checks use Create source-derived constraints: turn minimums, slope run rules,
   S-curve spacing, assembly length and speed conversion by block scale. The radius from `turnSize`
   is an explicit planning proxy (`R ≈ turnSize / tan(θ/2)`), not a claim about Create internals.
+- **Bend studio** treats the start heading and end coordinate as one circular arc. It derives the
+  turn angle, radius, chord and tangent length, then checks Create's single-connection minimums,
+  the default placement span and the route-class radius bands. Above 180° the turn-size proxy is
+  not used to claim a legal radius. Suggested angles keep the fitted radius; suggested radius
+  changes rescale the chord, so both remain geometry the user can draw rather than invented Create
+  settings. The placement span compares the fitted chord with the default 32-block
+  `maxTrackPlacementLength`; a longer bend is reported as needing several connections rather than
+  being called illegal.
 - **Planner** geometry is sketch-grade (chained headings and sampled arcs). It is for layout
   decisions, not CAD or surveying.
 

@@ -123,9 +123,9 @@ app.innerHTML = `
       </div>
       <div class="tool-grid">
         <a class="card tool-card" href="calculators.html">
-          <span class="card__kicker">Five calculators</span>
+          <span class="card__kicker">Six calculators</span>
           <h3>Curves, grades, brakes and blocks</h3>
-          <p>Cant and permissible speed, resistance budgets, stopping distance, scale conversion and Create's placement limits — with the formulas on screen.</p>
+          <p>Cant and permissible speed, bends fitted through real coordinates, resistance budgets, stopping distance, scale conversion and Create's placement limits — with the formulas on screen.</p>
           <span class="card__meta">No account · Instant</span>
         </a>
         <a class="card tool-card" href="evaluator.html">
