@@ -37,7 +37,7 @@ The key rule is the split between **core** and **pages**:
 | `minecraft.js` | Block-scale conversions and Create track/assembly checks (turn size, slope, S-curve, speed) |
 | `evaluate.js` | Design evaluator: takes route/train inputs, returns findings with severity, why, basis and action |
 | `planner-model.js` | Route sketch model: element list → segments/features/vertices → stats, SVG-ready geometry, issues, Markdown export |
-| `line-profile.js` | Whole-line survey: reuses planner geometry, adds curve, falling-grade braking and line-ceiling limits, a tractive-effort check, summaries, JourneyMap location/CSV/Markdown exports and the bridge-mod overlay JSON, validated against the mod's rules before download |
+| `line-profile.js` | Whole-line survey: reuses planner geometry, adds curve, falling-grade braking and line-ceiling limits, a tractive-effort check, summaries, JourneyMap location/CSV/Markdown exports, bridge-mod overlay JSON (validated before download) and import of sampled track-network exports from the companion mod |
 | `storage.js` | Versioned `localStorage` persistence and import/export/reset |
 
 ### Data
@@ -161,6 +161,17 @@ Rules:
   player without JourneyMap can still load the mod and use `/pwline`. The registered overlays are
   global to the client and dimension, not scoped to a save; tight loops can make a ribbon
   self-intersect. The mod reads a local file and never contacts the site.
+- **Track-network import.** `/pwline export` reads Create's client `GlobalRailwayManager` graph
+  reflectively (`CreateClient.RAILWAYS`, falling back to `Create.RAILWAYS` when empty), so Create
+  stays an optional runtime dependency. It filters
+  to the current dimension, de-duplicates the two directional `TrackEdge` objects Create stores for
+  each connection, samples straights with two points and curves at roughly one block intervals, and
+  adds a short tangent lead-in to curves so the site's first-section-is-straight rule does not hide
+  the first curved section. `lineFromTrackExport()` accepts that `permanent-way-track-export` JSON
+  (`paths` / `tracks` / `lines`, each with `points` as `{x,y,z}` or `[x,y,z]`). Each path becomes a
+  chain of coordinate-defined sections, so the existing planner geometry, speed model and
+  JourneyMap export are reused. This is a file import in the browser, not a live upload, and it does
+  not depend on any undocumented JourneyMap purple-line API.
 
 ## Extending the site
 

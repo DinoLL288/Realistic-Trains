@@ -452,7 +452,7 @@ function renderMap() {
   const W = bounds.width + pad * 2;
   const H = bounds.height + pad * 2;
   const tx = (x) => x - bounds.minX + pad;
-  const ty = (y) => bounds.maxY - y + pad;
+  const ty = (y) => y - bounds.minY + pad; // south (+Z) down, like Minecraft maps
 
   const segments = model.segments
     .map((segment) => {

@@ -138,6 +138,60 @@ export function normaliseLine(raw) {
   };
 }
 
+/**
+ * Convert a track-network export from the bridge mod into a survey.
+ *
+ * The mod exports sampled centreline paths as block coordinates. Each path is
+ * split into short coordinate-defined track sections; the planner then derives
+ * length, grade and curve from those points. This keeps the website's speed and
+ * good/bad logic unchanged.
+ */
+export function lineFromTrackExport(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const tracks = Array.isArray(source.paths)
+    ? source.paths
+    : Array.isArray(source.tracks)
+      ? source.tracks
+      : Array.isArray(source.lines)
+        ? source.lines
+        : [];
+  const sections = [];
+  for (const track of tracks) {
+    const points = Array.isArray(track?.points)
+      ? track.points
+      : Array.isArray(track?.coordinates)
+        ? track.coordinates
+        : [];
+    const clean = points
+      .map((p) => Array.isArray(p)
+        ? { x: p[0], y: p[1], z: p[2] }
+        : p)
+      .filter((p) => p && [p.x, p.y, p.z].every((v) => v !== null && v !== undefined && Number.isFinite(Number(v))))
+      .map((p) => ({ x: Number(p.x), y: Number(p.y), z: Number(p.z) }));
+    for (let i = 0; i < clean.length - 1; i += 1) {
+      const a = clean[i];
+      const b = clean[i + 1];
+      if (a.x === b.x && a.y === b.y && a.z === b.z) continue;
+      sections.push(newElement("straight", {
+        name: `${track?.name || track?.id || "Track"} ${i + 1}`,
+        startX: a.x, startY: a.y, startZ: a.z,
+        endX: b.x, endY: b.y, endZ: b.z,
+      }));
+    }
+  }
+  if (!sections.length) return null;
+  return {
+    name: source.name || "Imported track network",
+    notes: source.notes || `Imported ${sections.length} sampled track section${sections.length === 1 ? "" : "s"} from the Minecraft bridge mod.`,
+    options: {
+      ...LINE_OPTIONS,
+      ...(source.options || {}),
+      dimensionId: source.dimension || source.dimensionId || LINE_OPTIONS.dimensionId,
+    },
+    sections,
+  };
+}
+
 export function createDemoLine() {
   const demo = createDemoPlan();
   return {
@@ -417,9 +471,10 @@ export function lineToJourneyMapLocations(raw, precomputed = null) {
   const result = precomputed || computeLineSurvey(line);
   const options = result.options;
   const scale = Number(options.scaleMPerBlock) || 1;
-  const originX = Number(options.originXBlocks) || 0;
-  const originY = Number(options.datumYBlocks) || 64;
-  const originZ = Number(options.originZBlocks) || 0;
+  const worldOrigin = result.worldOrigin;
+  const originX = worldOrigin ? Number(worldOrigin.x) : (Number(options.originXBlocks) || 0);
+  const originY = worldOrigin ? Number(worldOrigin.y) : (Number(options.datumYBlocks) || 64);
+  const originZ = worldOrigin ? Number(worldOrigin.z) : (Number(options.originZBlocks) || 0);
   const location = (name, x, elevation, z) =>
     `[name:${cleanName(name)}, x:${Math.round(originX + x / scale)}, y:${Math.round(
       originY + elevation / scale
@@ -591,9 +646,12 @@ export function lineToJourneyMapOverlay(raw, precomputed = null) {
   const result = precomputed || computeLineSurvey(line);
   const options = result.options;
   const scale = Number(options.scaleMPerBlock) || 1;
-  const originX = Number(options.originXBlocks) || 0;
-  const originZ = Number(options.originZBlocks) || 0;
-  const datumY = Math.round(Number(options.datumYBlocks) || 64);
+  // If the line was entered as real Minecraft coordinates, use that origin.
+  // Otherwise fall back to the manual origin fields.
+  const worldOrigin = result.worldOrigin;
+  const originX = worldOrigin ? Number(worldOrigin.x) : (Number(options.originXBlocks) || 0);
+  const originZ = worldOrigin ? Number(worldOrigin.z) : (Number(options.originZBlocks) || 0);
+  const datumY = worldOrigin ? Math.round(Number(worldOrigin.y)) : Math.round(Number(options.datumYBlocks) || 64);
   const widthBlocks = Math.max(2, Number(options.overlayWidthBlocks) || 6);
 
   const toBlock = (point) => [originX + point.x / scale, originZ + point.y / scale];

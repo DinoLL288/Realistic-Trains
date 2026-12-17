@@ -445,6 +445,48 @@
   margin: 0.5rem 0 0;
 }
 
+.coord-block {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.85rem 0;
+  border-top: 1px dashed var(--line-faint);
+  border-bottom: 1px dashed var(--line-faint);
+  margin: 0.35rem 0;
+  grid-column: 1 / -1;
+}
+.coord-block__label {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--paper-muted);
+}
+.coord-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.6rem;
+}
+.coord-grid .field { min-width: 0; }
+.coord-grid .input {
+  min-width: 0;
+  width: 100%;
+  font-size: 1rem;
+  padding: 0.7rem 0.75rem;
+  min-height: 2.8rem;
+}
+.coord-grid .input-group { width: 100%; }
+.coord-grid .unit { min-width: 3rem; font-size: 0.72rem; }
+.coord-block__hint { margin: 0; font-size: 0.74rem; }
+.coord-advanced { margin-top: 0.25rem; }
+.coord-advanced summary {
+  cursor: pointer;
+  font-size: 0.72rem;
+  color: var(--paper-faint);
+}
+@media (max-width: 900px) {
+  .coord-grid { grid-template-columns: 1fr; }
+}
+
+
 .line-bridge-errors {
   margin: 0.35rem 0 0;
   padding-left: 1.1rem;

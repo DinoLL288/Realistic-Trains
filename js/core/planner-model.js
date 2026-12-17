@@ -25,14 +25,14 @@ export const ELEMENT_TYPES = {
   straight: {
     label: "Straight",
     group: "Route",
-    summary: "Tangent track with a constant gradient.",
-    defaults: { name: "Straight", lengthM: 400, gradePct: 0 },
+    summary: "A straight track between two coordinates.",
+    defaults: { name: "Straight", lengthM: 400, gradePct: 0, startX: null, startY: null, startZ: null, endX: null, endY: null, endZ: null },
   },
   curve: {
     label: "Curve",
     group: "Route",
-    summary: "Constant-radius curve. Length is derived from radius and angle.",
-    defaults: { name: "Curve", radiusM: 300, angleDeg: 30, direction: "right", gradePct: 0 },
+    summary: "A curve between two coordinates. Radius and turn are worked out from the coordinates.",
+    defaults: { name: "Curve", radiusM: 300, angleDeg: 30, direction: "right", gradePct: 0, startX: null, startY: null, startZ: null, endX: null, endY: null, endZ: null },
   },
   station: {
     label: "Station",
@@ -100,8 +100,36 @@ function structuredCloneSafe(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function hasCoord(v) {
+  return v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
+}
+
+export function sectionCoords(element) {
+  if (!element) return null;
+  const keys = ["startX","startY","startZ","endX","endY","endZ"];
+  if (!keys.every((k) => hasCoord(element[k]))) return null;
+  return {
+    startX: Number(element.startX),
+    startY: Number(element.startY),
+    startZ: Number(element.startZ),
+    endX: Number(element.endX),
+    endY: Number(element.endY),
+    endZ: Number(element.endZ),
+  };
+}
+
 export function elementLengthM(element) {
   if (!element) return 0;
+  const c = sectionCoords(element);
+  if (c && SEGMENT_TYPES.includes(element.type)) {
+    const dx = c.endX - c.startX;
+    const dz = c.endZ - c.startZ;
+    const horizontal = Math.sqrt(dx * dx + dz * dz);
+    if (element.type === "straight") return horizontal;
+    // curve: use solved/stored arc length if available, else chord as minimum
+    const arc = arcLengthM(Math.max(0, Number(element.radiusM) || 0), Math.max(0, Number(element.angleDeg) || 0));
+    return arc > 0 ? arc : horizontal;
+  }
   switch (element.type) {
     case "straight":
       return Math.max(0, Number(element.lengthM) || 0);
@@ -110,6 +138,71 @@ export function elementLengthM(element) {
     default:
       return 0;
   }
+}
+
+/**
+ * Solve a circular curve from start/end block coords and an incoming heading.
+ * Plan space: x=east(metres), y=south(metres), heading 0=east, left turn increases heading.
+ * Returns {ok, radiusM, angleDeg, direction, gradePct, lengthM, endHeading, points, end} or {ok:false, reason}.
+ */
+export function solveCurveFromCoords(section, metresPerBlock, start, incomingHeading) {
+  const c = sectionCoords(section);
+  if (!c) return { ok: false, reason: "Enter all 6 coordinates (start and end X, Y, Z)." };
+  const scale = Number(metresPerBlock) || 1;
+  const ex = (c.endX - c.startX) * scale;
+  const ez = (c.endZ - c.startZ) * scale;
+  const dy = (c.endY - c.startY) * scale;
+  const dist = Math.sqrt(ex * ex + ez * ez);
+  if (dist < 1e-6) return { ok: false, reason: "Start and end are in the same place (X/Z)." };
+
+  const h = incomingHeading;
+  const fx = Math.cos(h);
+  const fz = Math.sin(h);
+  // left normal and right normal in (x,z) plan space
+  const normals = [
+    { direction: "left", dirSign: 1, nx: -fz, nz: fx },
+    { direction: "right", dirSign: -1, nx: fz, nz: -fx },
+  ];
+
+  const candidates = [];
+  for (const n of normals) {
+    const denom = 2 * (n.nx * ex + n.nz * ez);
+    if (Math.abs(denom) < 1e-9) continue;
+    const R = (dist * dist) / denom;
+    if (!(R > 0.01)) continue;
+    const sinHalf = Math.min(1, dist / (2 * R));
+    const angleRad = 2 * Math.asin(sinHalf);
+    const angleDeg = (angleRad * 180) / Math.PI;
+    // simulate to measure fit and get actual end
+    const steps = Math.max(24, Math.ceil(angleDeg / 2));
+    let sx = start.x, sz = start.y, sh = h;
+    const ds = (R * angleRad) / steps;
+    const pts = [{ x: sx, y: sz }];
+    for (let i = 0; i < steps; i++) {
+      sh += (n.dirSign * angleRad) / steps;
+      sx += Math.cos(sh) * ds;
+      sz += Math.sin(sh) * ds;
+      pts.push({ x: sx, y: sz });
+    }
+    const targetX = start.x + ex;
+    const targetZ = start.y + ez;
+    const err = Math.sqrt((sx - targetX) ** 2 + (sz - targetZ) ** 2);
+    candidates.push({ ...n, R, angleDeg, angleRad, err, endHeading: sh, points: pts, end: { x: sx, y: sz }, lengthM: R * angleRad });
+  }
+
+  if (!candidates.length) return { ok: false, reason: "No curve fits those coordinates from the current direction." };
+  candidates.sort((a, b) => a.err - b.err);
+  const best = candidates[0];
+  if (best.err > Math.max(2, dist * 0.1)) {
+    return { ok: false, reason: "Those coordinates do not make a smooth curve from the previous direction. Check the start/end numbers." };
+  }
+  const gradePct = dist > 1e-9 ? (dy / dist) * 100 : 0;
+  // snap end to exact target
+  const targetX = start.x + ex;
+  const targetZ = start.y + ez;
+  best.points[best.points.length - 1] = { x: targetX, y: targetZ };
+  best.end = { x: targetX, y: targetZ };
+  return { ok: true, radiusM: best.R, angleDeg: best.angleDeg, direction: best.direction, gradePct, lengthM: best.lengthM, endHeading: best.endHeading, points: best.points, end: best.end, horizontalM: dist };
 }
 
 export const DEFAULT_PLAN_OPTIONS = Object.freeze({
@@ -184,6 +277,7 @@ export function computePlan(elements = [], rawOptions = {}) {
   const features = [];
   const allPoints = [{ x: 0, y: 0 }];
   const vertices = [{ distance: 0, elevation: 0, grade: 0, label: "Start" }];
+  const coordIssues = [];
 
   let x = 0;
   let y = 0;
@@ -191,15 +285,16 @@ export function computePlan(elements = [], rawOptions = {}) {
   let distance = 0;
   let elevation = 0;
   let lastSegment = null;
+  let worldOrigin = null; // {x,y,z} block coords
 
   elements.forEach((element, index) => {
     if (!element || !ELEMENT_TYPES[element.type]) return;
 
     if (SEGMENT_TYPES.includes(element.type)) {
-      const length = elementLengthM(element);
-      if (!(length > 0)) return;
-      const grade = Number(element.gradePct) || 0;
-      const start = { x, y };
+      const c = sectionCoords(element);
+      let length = 0;
+      let grade = 0;
+      let start = { x, y };
       const startDistance = distance;
       const startElevation = elevation;
       let points;
@@ -209,22 +304,128 @@ export function computePlan(elements = [], rawOptions = {}) {
       let angle = null;
       let direction = null;
 
-      if (element.type === "straight") {
-        end = {
-          x: x + Math.cos(heading) * length,
-          y: y + Math.sin(heading) * length,
+      if (c) {
+        // First coordinate-defined track section anchors the world origin.
+        if (!worldOrigin) {
+          worldOrigin = { x: c.startX, y: c.startY, z: c.startZ };
+          x = 0; y = 0; elevation = 0;
+          distance = 0;
+        }
+        // Place by absolute coordinates (relative to world origin).
+        start = { x: (c.startX - worldOrigin.x) * scale, y: (c.startZ - worldOrigin.z) * scale };
+        const startElevationAbs = (c.startY - worldOrigin.y) * scale;
+        // Keep chainage continuous, but trust the entered coordinates for position.
+        // (If start doesn't match previous end, the map will show the actual coords.)
+        const startDistanceHere = distance;
+        const startElevationHere = elevation;
+
+        // Auto-detect straight vs curve from coordinates.
+        const dx = (c.endX - c.startX) * scale;
+        const dz = (c.endZ - c.startZ) * scale;
+        const dy = (c.endY - c.startY) * scale;
+        const chord = Math.sqrt(dx * dx + dz * dz);
+        const chordHeading = chord > 1e-6 ? Math.atan2(dz, dx) : heading;
+        // Angle difference between incoming heading and chord direction
+        let headingDiff = Math.atan2(Math.sin(chordHeading - heading), Math.cos(chordHeading - heading));
+        const absDiff = Math.abs(headingDiff);
+
+        // Heuristic: if it's the first segment, or the end point is basically straight ahead, treat as straight.
+        // Otherwise try curve. User can force type via the stored type, but coord mode prefers auto.
+        const isFirstTrack = segments.length === 0;
+        const looksStraight = isFirstTrack || absDiff < (3 * Math.PI / 180); // within 3 degrees
+        const wantsCurve = element.type === "curve";
+        const wantsStraight = element.type === "straight";
+
+        const buildStraight = () => {
+          length = chord;
+          grade = length > 1e-9 ? (dy / length) * 100 : 0;
+          if (length > 1e-6) endHeading = Math.atan2(dz, dx);
+          end = { x: (c.endX - worldOrigin.x) * scale, y: (c.endZ - worldOrigin.z) * scale };
+          points = [start, end];
+          element.lengthM = length;
+          element.gradePct = grade;
+          element.type = "straight";
+          x = start.x; y = start.y; elevation = startElevationAbs;
         };
-        points = [start, end];
+
+        const tryCurve = () => {
+          if (isFirstTrack) return { ok: false, reason: "first" };
+          return solveCurveFromCoords(element, scale, start, heading);
+        };
+
+        if (wantsStraight && looksStraight) {
+          buildStraight();
+        } else if (wantsStraight && !looksStraight) {
+          // User left as straight but coords bend -> auto-switch to curve
+          const sol = tryCurve();
+          if (sol.ok) {
+            radius = sol.radiusM; angle = sol.angleDeg; direction = sol.direction; grade = sol.gradePct;
+            length = sol.lengthM; points = sol.points; end = sol.end; endHeading = sol.endHeading;
+            x = start.x; y = start.y; elevation = startElevationAbs;
+            element.radiusM = radius; element.angleDeg = angle; element.direction = direction; element.gradePct = grade;
+            element.type = "curve";
+          } else {
+            // fall back to straight line between points
+            buildStraight();
+          }
+        } else if (wantsCurve) {
+          if (isFirstTrack) {
+            // Can't solve curve without incoming heading; treat as straight but warn
+            buildStraight();
+            coordIssues.push({
+              id: `coord-${element.id || index}`,
+              severity: "caution",
+              title: `${element.name || "Section"}: first piece treated as straight`,
+              detail: "The first track piece needs a direction. It was drawn as a straight line between your two points. Add the next piece after it to make curves work.",
+              where: `${fmt(distance, 0)} m`,
+              elementId: element.id,
+            });
+          } else {
+            const sol = tryCurve();
+            if (!sol.ok) {
+              // try straight as fallback
+              buildStraight();
+              coordIssues.push({
+                id: `coord-${element.id || index}`,
+                severity: "caution",
+                title: `${element.name || "Section"}: drawn as straight`,
+                detail: "The coordinates didn't fit a smooth curve from the previous direction, so it was drawn as a straight line. Check the numbers.",
+                where: `${fmt(distance, 0)} m`,
+                elementId: element.id,
+              });
+            } else {
+              radius = sol.radiusM; angle = sol.angleDeg; direction = sol.direction; grade = sol.gradePct;
+              length = sol.lengthM; points = sol.points; end = sol.end; endHeading = sol.endHeading;
+              x = start.x; y = start.y; elevation = startElevationAbs;
+              element.radiusM = radius; element.angleDeg = angle; element.direction = direction; element.gradePct = grade;
+              element.type = "curve";
+            }
+          }
+        } else {
+          buildStraight();
+        }
       } else {
-        radius = Math.max(0.1, Number(element.radiusM) || 0);
-        angle = Math.max(0, Number(element.angleDeg) || 0);
-        direction = element.direction === "left" ? "left" : "right";
-        const curve = sampleCurve(start, heading, radius, angle, direction);
-        points = curve.points;
-        end = curve.end;
-        endHeading = curve.heading;
+        length = elementLengthM(element);
+        if (!(length > 0)) return;
+        grade = Number(element.gradePct) || 0;
+        if (element.type === "straight") {
+          end = {
+            x: x + Math.cos(heading) * length,
+            y: y + Math.sin(heading) * length,
+          };
+          points = [start, end];
+        } else {
+          radius = Math.max(0.1, Number(element.radiusM) || 0);
+          angle = Math.max(0, Number(element.angleDeg) || 0);
+          direction = element.direction === "left" ? "left" : "right";
+          const curve = sampleCurve(start, heading, radius, angle, direction);
+          points = curve.points;
+          end = curve.end;
+          endHeading = curve.heading;
+        }
       }
 
+      if (!(length > 0) || !points || !end) return;
       distance += length;
       elevation += (length * grade) / 100;
 
@@ -316,6 +517,7 @@ export function computePlan(elements = [], rawOptions = {}) {
   }, 0);
 
   const issues = analysePlan({ segments, features, options, maxGrade, minRadius, climb, descent, distance, vertices });
+  issues.unshift(...coordIssues);
   const counts = countFeatures(features);
 
   return {
@@ -324,6 +526,7 @@ export function computePlan(elements = [], rawOptions = {}) {
     features,
     points: allPoints,
     vertices,
+    worldOrigin,
     stats: {
       totalLengthM: distance,
       totalLengthBlocks: metresToBlocks(distance, scale),

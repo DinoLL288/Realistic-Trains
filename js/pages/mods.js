@@ -106,6 +106,7 @@ app.innerHTML = `
         <h3>What it does</h3>
         <ul>
           <li>Reads <code>config/permanent-way/line.json</code>, the file exported from the line survey.</li>
+          <li>Reads Create's client track graph with <code>/pwline export</code> and writes sampled points for <strong>Import track export</strong> on the line page.</li>
           <li>Registers the ribbon and station or junction markers as JourneyMap polygon overlays.</li>
           <li>Reloads on <code>/pwline reload</code>; <code>/pwline status</code> and <code>/pwline clear</code> are also available.</li>
           <li>JourneyMap is a soft dependency. Without it the mod loads and registers the command, but draws nothing.</li>
@@ -115,6 +116,7 @@ app.innerHTML = `
         <h3>What it is not</h3>
         <ul>
           <li>Not a web API and not a live sync. The site downloads a file; the mod reads that file.</li>
+          <li>Not a reader for a JourneyMap purple line. The export reads Create's own track graph instead.</li>
           <li>Not a terrain model. JourneyMap polygons are flat in XZ, so the ribbon uses one datum Y; gradients stay in the survey.</li>
           <li>Not save-scoped. A loaded overlay appears in every world of the matching dimension until cleared.</li>
           <li>Not a signalling or timetable layer. A tight loop can also make a ribbon self-intersect.</li>

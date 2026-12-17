@@ -67,6 +67,7 @@ import {
   validatePermanentWayDocument,
   lineToCsv,
   lineToMarkdown,
+  lineFromTrackExport,
 } from "../js/core/line-profile.js";
 
 import {
@@ -464,6 +465,38 @@ test("line: normalisation rejects bad sections and fills defaults", () => {
   const empty = normaliseLine(null);
   assert.ok(empty.sections.length > 0);
   assert.equal(empty.options.cantMm, LINE_OPTIONS.cantMm);
+});
+
+test("line: track-network export imports as coordinate sections", () => {
+  const imported = lineFromTrackExport({
+    name: "Imported",
+    dimension: "minecraft:overworld",
+    paths: [
+      {
+        id: "main-1",
+        points: [
+          { x: 10, y: 64, z: 20 },
+          { x: 10, y: 64, z: 60 },
+          { x: 40, y: 66, z: 80 },
+        ],
+      },
+    ],
+  });
+  assert.ok(imported);
+  assert.equal(imported.sections.length, 2);
+  assert.equal(imported.sections[0].startX, 10);
+  assert.equal(imported.sections[1].endY, 66);
+  const survey = computeLineSurvey(normaliseLine(imported));
+  assert.equal(survey.segments.length, 2);
+
+  const arrayPoints = lineFromTrackExport({
+    format: "permanent-way-track-export",
+    version: 1,
+    paths: [{ points: [[1, 2, 3], [4, 5, 6]] }],
+  });
+  assert.equal(arrayPoints.sections.length, 1);
+  assert.equal(arrayPoints.sections[0].startX, 1);
+  assert.equal(arrayPoints.sections[0].endZ, 6);
 });
 
 test("line: the demo survey has one speed row per track section", () => {

@@ -90,7 +90,10 @@ cd journeymap-bridge
 `journeymap-bridge/` is a client-only NeoForge 1.21.1 mod. It reads the JSON file exported by
 the whole-line survey and registers the line ribbon and station/junction markers as JourneyMap
 `PolygonOverlay`s. JourneyMap is a soft dependency: without it, the mod only registers the
-`/pwline` command.
+`/pwline` command. The same mod can read Create's client railway graph reflectively with
+`/pwline export`; the line page's **Import track export** loads that sampled track JSON and
+recalculates the survey from its coordinates. Create is optional for the mod to load, but required
+for the export.
 
 The handoff is a file, not a live connection:
 
@@ -99,7 +102,10 @@ The handoff is a file, not a live connection:
    first and refuses to download one the mod would reject, listing what to fix.
 2. Put the file at `.minecraft/config/permanent-way/line.json`.
 3. In game, run `/pwline reload`. `/pwline status` reports the loaded line and `/pwline clear`
-   removes it.
+   removes it. `/pwline export` writes the sampled Create track graph to
+   `config/permanent-way/track-export.json`; use **Import track export** in `line.html` to load
+   that file into the survey. An optional path can be given, for example
+   `/pwline export track.json`.
 
 Build with Java 21:
 

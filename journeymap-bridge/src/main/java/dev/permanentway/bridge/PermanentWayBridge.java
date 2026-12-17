@@ -35,6 +35,11 @@ public final class PermanentWayBridge
                         .executes(context -> reload(context.getSource()))
                         .then(Commands.literal("reload")
                                 .executes(context -> reload(context.getSource())))
+                        .then(Commands.literal("export")
+                                .executes(context -> export(context.getSource(), null))
+                                .then(Commands.argument("file", StringArgumentType.greedyString())
+                                        .executes(context -> export(context.getSource(),
+                                                StringArgumentType.getString(context, "file")))))
                         .then(Commands.literal("status")
                                 .executes(context -> status(context.getSource())))
                         .then(Commands.literal("clear")
@@ -77,6 +82,38 @@ public final class PermanentWayBridge
                 path = FMLPaths.GAMEDIR.get().resolve(path);
             }
             return success(source, BridgeState.load(path));
+        }
+        catch (Exception exception)
+        {
+            return failure(source, exception);
+        }
+    }
+
+    private static int export(CommandSourceStack source, String rawPath)
+    {
+        try
+        {
+            Path path;
+            if (rawPath == null || rawPath.isBlank())
+            {
+                path = BridgeState.trackExportPath();
+            }
+            else
+            {
+                try
+                {
+                    path = Path.of(rawPath);
+                }
+                catch (InvalidPathException exception)
+                {
+                    throw new IllegalArgumentException("That is not a valid file path: " + rawPath);
+                }
+                if (!path.isAbsolute())
+                {
+                    path = FMLPaths.GAMEDIR.get().resolve(path);
+                }
+            }
+            return success(source, BridgeState.exportTrack(path));
         }
         catch (Exception exception)
         {

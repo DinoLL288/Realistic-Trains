@@ -20,6 +20,7 @@ import {
   lineToJourneyMapOverlay,
   validatePermanentWayDocument,
   lineToCsv,
+  lineFromTrackExport,
 } from "../core/line-profile.js";
 import {
   ELEMENT_TYPES,
@@ -148,24 +149,78 @@ function editorInput(section, field, label, opts = {}) {
   </label>`;
 }
 
+function coordInput(section, field, label) {
+  const value = section[field] ?? "";
+  return `<label class="field">
+    <span class="label">${escapeHtml(label)}</span>
+    <span class="input-group">
+      <input class="input" type="number" step="1" data-field="${field}" value="${escapeHtml(value)}" placeholder="—">
+      <span class="unit">block</span>
+    </span>
+  </label>`;
+}
+
 function sectionFields(section) {
   const name = editorInput(section, "name", "Name", { type: "text" });
   switch (section.type) {
-    case "straight":
+    case "straight": {
+      const has = Number.isFinite(Number(section.startX));
       return `${name}
-        ${editorInput(section, "lengthM", "Length", { unit: "m", min: 0, step: 1 })}
-        ${editorInput(section, "gradePct", "Gradient", { unit: "%", step: 0.1 })}`;
-    case "curve":
+        <div class="coord-block">
+          <p class="coord-block__label">Start coordinate (where this track piece begins)</p>
+          <div class="coord-grid">
+            ${coordInput(section, "startX", "Start X")}
+            ${coordInput(section, "startY", "Start Y (height)")}
+            ${coordInput(section, "startZ", "Start Z")}
+          </div>
+          <p class="coord-block__label" style="margin-top:.35rem">End coordinate (where this track piece ends)</p>
+          <div class="coord-grid">
+            ${coordInput(section, "endX", "End X")}
+            ${coordInput(section, "endY", "End Y (height)")}
+            ${coordInput(section, "endZ", "End Z")}
+          </div>
+          <p class="hint coord-block__hint">Tip: in Minecraft press F3 and read X, Y, Z. The site works out the rest by itself.</p>
+        </div>
+        <details class="coord-advanced"${has ? "" : ""}>
+          <summary>Advanced (length/grade instead of coordinates)</summary>
+          <div class="form-grid" style="margin-top:.6rem">
+            ${editorInput(section, "lengthM", "Length", { unit: "m", min: 0, step: 1 })}
+            ${editorInput(section, "gradePct", "Gradient", { unit: "%", step: 0.1 })}
+          </div>
+        </details>`;
+    }
+    case "curve": {
       return `${name}
-        ${editorInput(section, "radiusM", "Radius", { unit: "m", min: 0.1, step: 1 })}
-        ${editorInput(section, "angleDeg", "Turn angle", { unit: "°", min: 0.1, step: 1 })}
-        ${editorInput(section, "direction", "Direction", {
-          options: [
-            { value: "right", label: "Right" },
-            { value: "left", label: "Left" },
-          ],
-        })}
-        ${editorInput(section, "gradePct", "Gradient", { unit: "%", step: 0.1 })}`;
+        <div class="coord-block">
+          <p class="coord-block__label">Start coordinate (where this track piece begins)</p>
+          <div class="coord-grid">
+            ${coordInput(section, "startX", "Start X")}
+            ${coordInput(section, "startY", "Start Y (height)")}
+            ${coordInput(section, "startZ", "Start Z")}
+          </div>
+          <p class="coord-block__label" style="margin-top:.35rem">End coordinate (where this track piece ends)</p>
+          <div class="coord-grid">
+            ${coordInput(section, "endX", "End X")}
+            ${coordInput(section, "endY", "End Y (height)")}
+            ${coordInput(section, "endZ", "End Z")}
+          </div>
+          <p class="hint coord-block__hint">Tip: in Minecraft press F3 and read X, Y, Z. The site works out the rest by itself.</p>
+        </div>
+        <details class="coord-advanced">
+          <summary>Advanced (optional)</summary>
+          <div class="form-grid" style="margin-top:.6rem">
+            ${editorInput(section, "radiusM", "Radius", { unit: "m", min: 0.1, step: 1 })}
+            ${editorInput(section, "angleDeg", "Turn angle", { unit: "°", min: 0.1, step: 1 })}
+            ${editorInput(section, "direction", "Direction", {
+              options: [
+                { value: "right", label: "Right" },
+                { value: "left", label: "Left" },
+              ],
+            })}
+            ${editorInput(section, "gradePct", "Gradient", { unit: "%", step: 0.1 })}
+          </div>
+        </details>`;
+    }
     case "station":
       return `${name}
         ${editorInput(section, "platformM", "Platform", { unit: "m", min: 0, step: 1 })}
@@ -191,14 +246,22 @@ function sectionFields(section) {
 }
 
 function sectionMeta(section) {
-  if (section.type === "straight") {
-    return `${fmt(Number(section.lengthM) || 0, 0)} m · ${fmtSigned(Number(section.gradePct) || 0, 2, "%")}`;
-  }
-  if (section.type === "curve") {
-    return `R ${fmt(Number(section.radiusM) || 0, 0)} m · ${fmt(
-      Number(section.angleDeg) || 0,
-      0
-    )}° ${section.direction || "right"} · ${fmtSigned(Number(section.gradePct) || 0, 2, "%")}`;
+  const hasStart = [section.startX,section.startY,section.startZ].every((v)=>v!==null && v!=="" && Number.isFinite(Number(v)));
+  const hasEnd = [section.endX,section.endY,section.endZ].every((v)=>v!==null && v!=="" && Number.isFinite(Number(v)));
+  const hasCoords = hasStart && hasEnd;
+  const coordBit = hasCoords ? `(${section.startX}, ${section.startY}, ${section.startZ}) → (${section.endX}, ${section.endY}, ${section.endZ})` : (hasStart ? `(${section.startX}, ${section.startY}, ${section.startZ}) → (enter end coords)` : "Enter start and end coordinates");
+  if (section.type === "straight" || section.type === "curve") {
+    if (!hasCoords) return coordBit;
+    const dx = Number(section.endX) - Number(section.startX);
+    const dy = Number(section.endY) - Number(section.startY);
+    const dz = Number(section.endZ) - Number(section.startZ);
+    const horizontal = Math.sqrt(dx*dx + dz*dz);
+    const grade = horizontal > 1e-9 ? (dy / horizontal) * 100 : 0;
+    const len = (section.type === "curve" && Number(section.radiusM) > 0 && Number(section.angleDeg) > 0)
+      ? (Math.PI / 180) * Number(section.radiusM) * Number(section.angleDeg)
+      : horizontal;
+    const curveBit = (section.type === "curve" && Number(section.radiusM) > 0) ? ` · curve R ${fmt(Number(section.radiusM),0)} m` : "";
+    return `${fmt(len, 0)} m · ${fmtSigned(grade, 2, "%")}${curveBit} · ${coordBit}`;
   }
   if (section.type === "station") {
     return `platform ${fmt(Number(section.platformM) || 0, 0)} m · ${fmt(
@@ -250,16 +313,16 @@ app.innerHTML = `
   <section class="tool-hero">
     <div class="page">
       <p class="eyebrow">Line survey</p>
-      <h1>Read the whole line, not just the next bend</h1>
+      <h1>Is my track good or bad?</h1>
       <p class="lede">
-        Build a line section by section. The survey maps the alignment, plots elevation against
-        chainage, and derives a theoretical speed limit from curvature, falling-grade braking and
-        your chosen line ceiling. The line is saved in this browser and grows as you add sections.
+        Easy way: for each piece of track, enter the <strong>start X Y Z</strong> and the <strong>end X Y Z</strong>
+        (the coordinates you see in Minecraft when you press F3). The site works it out by itself and tells you if that piece is good or bad.
+        If the bridge mod is installed, run <code>/pwline export</code> in Minecraft and use <strong>Import track export</strong> instead of typing.
       </p>
       <div class="tool-meta">
         <span>Whole-line elevation profile</span>
-        <span>Curve and gradient speed limits</span>
-        <span>JourneyMap handoff and overlay export</span>
+        <span>Shows which parts are good or bad</span>
+        <span>Use Minecraft coordinates (X Y Z)</span>
       </div>
     </div>
   </section>
@@ -280,6 +343,8 @@ app.innerHTML = `
         <div class="plan-actions">
           <button class="btn btn--primary btn--sm" type="button" id="saveLine">Save line</button>
           <button class="btn btn--sm" type="button" id="exportMd">Export Markdown</button>
+          <button class="btn btn--sm" type="button" id="importTrack">Import track export</button>
+          <input type="file" id="importTrackFile" class="sr-only" accept=".json,application/json">
           <button class="btn btn--sm" type="button" id="loadDemo">Load example</button>
           <button class="btn btn--sm" type="button" id="newLine">New line</button>
           <button class="btn btn--ghost btn--sm" type="button" id="clearLine">Clear</button>
@@ -298,8 +363,9 @@ app.innerHTML = `
     <div class="line-layout">
       <aside class="line-side">
         <section class="plan-panel">
-          <div class="plan-panel__head"><h2>Survey assumptions</h2></div>
+          <div class="plan-panel__head"><h2>Settings (optional)</h2></div>
           <div class="plan-panel__body line-options">
+            <p class="hint" style="margin:0 0 .75rem">You can leave these alone. They change how strict the "good / bad" speed check is.</p>
             ${lineOptionsHTML()}
           </div>
         </section>
@@ -309,12 +375,16 @@ app.innerHTML = `
             <h2>Line sections</h2>
             <span class="tag tag--sm" id="sectionCount">0</span>
           </div>
+          <p class="hint" style="padding:0 1rem;margin:.25rem 0 .5rem">Easy mode: for each straight/curve, type the <strong>start X Y Z</strong> and <strong>end X Y Z</strong> from Minecraft (press F3). The site works out length, slope and curve for you.</p>
           <div class="element-add line-add">
             <select class="select" id="sectionType" aria-label="Section type">
-              ${LINE_TYPES.map(
-                (type) =>
-                  `<option value="${type}">${escapeHtml(ELEMENT_TYPES[type].label)}</option>`
-              ).join("")}
+              <option value="straight">Track section (auto)</option>
+              <option value="station">Station / marker</option>
+              <option value="signal">Signal</option>
+              <option value="junction">Junction</option>
+              <option value="loop">Loop</option>
+              <option value="siding">Siding</option>
+              <option value="turntable">Turntable</option>
             </select>
             <button class="btn btn--primary btn--sm" type="button" id="addSection">Add to end</button>
           </div>
@@ -332,9 +402,9 @@ app.innerHTML = `
           </div>
           <div class="plan-map line-map" id="lineMap"></div>
           <div class="map-legend line-legend">
-            <span><i class="speed-key speed-key--ok"></i>near the line ceiling</span>
-            <span><i class="speed-key speed-key--caution"></i>below the ceiling</span>
-            <span><i class="speed-key speed-key--critical"></i>low limit or not climbable</span>
+            <span><i class="speed-key speed-key--ok"></i>good / near the limit</span>
+            <span><i class="speed-key speed-key--caution"></i>getting tight</span>
+            <span><i class="speed-key speed-key--critical"></i>bad / too slow or cannot climb</span>
             <span><i class="feature-key"></i>station / junction</span>
           </div>
         </section>
@@ -355,7 +425,7 @@ app.innerHTML = `
 
         <section class="plan-panel">
           <div class="plan-panel__head">
-            <h2>Speed limits by section</h2>
+            <h2>Section list (why it's good or bad)</h2>
             <span class="tag tag--info" id="tableBadge">—</span>
           </div>
           <div class="line-table-wrap" id="lineTable"></div>
@@ -363,7 +433,7 @@ app.innerHTML = `
 
         <section class="plan-panel">
           <div class="plan-panel__head">
-            <h2>Reading the line</h2>
+            <h2>Good / bad (simple)</h2>
           </div>
           <div class="plan-panel__body" id="lineReading"></div>
         </section>
@@ -389,22 +459,23 @@ app.innerHTML = `
                 reading map data, not for a remote page to push overlays. See the sources below.
               </p>
             </div>
+            <p class="hint" style="margin:0 0 .6rem">If you entered start/end coordinates on your track sections, the map uses them automatically. You only need this if you did NOT enter coordinates.</p>
             <div class="form-grid line-journey-grid">
-              ${optionField("originXBlocks", "World origin X", line.options.originXBlocks, {
+              ${optionField("originXBlocks", "World origin X (only if no coords)", line.options.originXBlocks, {
                 unit: "blocks",
                 step: 1,
               })}
-              ${optionField("datumYBlocks", "World datum Y", line.options.datumYBlocks, {
+              ${optionField("datumYBlocks", "World datum Y (only if no coords)", line.options.datumYBlocks, {
                 unit: "blocks",
                 step: 1,
               })}
-              ${optionField("originZBlocks", "World origin Z", line.options.originZBlocks, {
+              ${optionField("originZBlocks", "World origin Z (only if no coords)", line.options.originZBlocks, {
                 unit: "blocks",
                 step: 1,
               })}
               ${optionField("dimensionId", "Dimension", line.options.dimensionId, {
                 type: "text",
-                hint: "Namespaced id, e.g. minecraft:overworld or a modded dimension.",
+                hint: "Usually minecraft:overworld.",
               })}
               ${optionField("overlayWidthBlocks", "Overlay width", line.options.overlayWidthBlocks, {
                 unit: "blocks",
@@ -420,8 +491,8 @@ app.innerHTML = `
             </div>
             <div class="line-location-preview" id="journeyPreview"></div>
             <p class="line-source-note">
-              Coordinates are survey-relative. Set the world origin and datum to match the place
-              where the first section starts. The survey does not modify a JourneyMap save file.
+              If you typed start/end coordinates for your sections, the export uses them automatically (easy mode).
+              If you didn't, it uses the origin values above.
             </p>
 
             <div class="line-overlay-block">
@@ -635,7 +706,7 @@ function renderMap() {
   const W = bounds.width + pad * 2;
   const H = bounds.height + pad * 2;
   const tx = (x) => x - bounds.minX + pad;
-  const ty = (y) => bounds.maxY - y + pad;
+  const ty = (y) => y - bounds.minY + pad; // south (+Z) down, like Minecraft maps
 
   const track = model.segments
     .map((segment, index) => {
@@ -945,20 +1016,10 @@ function renderNotes() {
   const s = model.summary;
   const worst = s.minSegment;
   const intro = worst
-    ? `<p><strong>Ruling limit:</strong> ${fmt(s.minLimitKmh, 0)} km/h on <strong>${escapeHtml(
-        worst.name
-      )}</strong> at ${fmt(worst.startDistance, 0)} m, governed by ${escapeHtml(
-        worst.governingLabel.toLowerCase()
-      )}. The line ceiling is ${fmt(s.lineCeilingKmh, 0)} km/h.</p>
-       <p>${s.curveLimited} section${s.curveLimited === 1 ? "" : "s"} are curve-limited, ${
-        s.gradeLimited
-      } by falling-grade braking and ${s.lineLimited} by the ceiling. The length-weighted average is ${fmt(
-        s.weightedLimitKmh,
-        0
-      )} km/h.${s.unclimbable ? ` ${s.unclimbable} section${
-        s.unclimbable === 1 ? "" : "s"
-      } cannot be started by this locomotive and train.` : ""}</p>`
-    : "<p>No finite speed limit was calculated. Check the survey assumptions.</p>";
+    ? `<p><strong>Worst spot:</strong> <strong>${escapeHtml(worst.name)}</strong> at ${fmt(worst.startDistance, 0)} m. 
+      Max safe speed here: <strong>${fmt(s.minLimitKmh, 0)} km/h</strong>. Reason: ${escapeHtml(worst.governingLabel.toLowerCase())}.</p>
+       <p>${s.unclimbable ? `<strong style="color:var(--danger,#d66)">Problem: ${s.unclimbable} section${s.unclimbable === 1 ? "" : "s"} cannot be climbed by this train.</strong> ` : ""}${s.curveLimited} section${s.curveLimited === 1 ? "" : "s"} limited by curves, ${s.gradeLimited} by steep downhill braking, ${s.lineLimited} by your speed setting. (Average ${fmt(s.weightedLimitKmh, 0)} km/h.)</p>`
+    : "<p>No result yet. Add a straight or curve and enter its start/end coordinates.</p>";
 
   const issues = model.issues.slice(0, 8);
   const issueHTML = issues.length
@@ -1149,6 +1210,15 @@ qsa("[data-option]").forEach((input) => {
 qs("#addSection").addEventListener("click", () => {
   const type = qs("#sectionType").value;
   const section = newElement(type);
+  // If previous track section has end coords, prefill start coords for convenience.
+  const prev = [...line.sections].reverse().find((s) => s && (s.type === "straight" || s.type === "curve"));
+  if (prev && Number.isFinite(Number(prev.endX))) {
+    section.startX = prev.endX;
+    section.startY = prev.endY;
+    section.startZ = prev.endZ;
+  } else if (prev && Number.isFinite(Number(prev.startX)) && !Number.isFinite(Number(prev.endX))) {
+    // no-op
+  }
   line.sections.push(section);
   editingId = section.id;
   renderAll();
@@ -1202,6 +1272,8 @@ qs("#sectionList").addEventListener("click", (event) => {
   }
 });
 
+const COORD_FIELDS = new Set(["startX","startY","startZ","endX","endY","endZ"]);
+
 qs("#sectionList").addEventListener("input", (event) => {
   const input = event.target.closest("[data-field]");
   if (!input) return;
@@ -1212,7 +1284,10 @@ qs("#sectionList").addEventListener("input", (event) => {
   const field = input.dataset.field;
   if (input.type === "checkbox") section[field] = input.checked;
   else if (input.tagName === "SELECT") section[field] = input.value;
-  else if (input.type === "number") section[field] = input.value === "" ? 0 : Number(input.value);
+  else if (input.type === "number") {
+    if (input.value === "") section[field] = COORD_FIELDS.has(field) ? null : 0;
+    else section[field] = Number(input.value);
+  }
   else section[field] = input.value;
 
   if (field === "name") {
@@ -1264,6 +1339,30 @@ qs("#exportMd").addEventListener("click", () => {
   const slug = slugify(line.name) || "line-survey";
   download(`${slug}.md`, markdown, "text/markdown");
   toast("Line survey exported.");
+});
+
+qs("#importTrack").addEventListener("click", () => qs("#importTrackFile").click());
+
+qs("#importTrackFile").addEventListener("change", async (event) => {
+  const file = event.target.files?.[0];
+  event.target.value = "";
+  if (!file) return;
+  try {
+    const raw = JSON.parse(await file.text());
+    const imported = lineFromTrackExport(raw);
+    if (!imported) {
+      toast("That JSON has no track paths to import.", "error");
+      return;
+    }
+    if (!window.confirm(`Replace the current line with ${imported.sections.length} imported track sections?`)) return;
+    line = normaliseLine(imported);
+    editingId = null;
+    renderAll();
+    persistWorking();
+    toast("Track network imported. Survey recalculated.");
+  } catch (error) {
+    toast(`Could not import that file: ${error?.message || error}`, "error");
+  }
 });
 
 qs("#loadDemo").addEventListener("click", () => {
